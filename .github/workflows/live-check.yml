@@ -2,6 +2,7 @@ name: Live check
 
 # Daily: run Bokkilden and Forrigebok against the real sites, using upstream's current code,
 # and fail if either is marked broken or retired in upstream's index.json.
+# Also fast-forwards this fork's main to upstream.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -19,12 +20,29 @@ jobs:
         with:
           repository: crocodilestick/cwa-metadata-providers
           path: upstream
+      - name: Python version and packages from upstream's CI
+        id: upstream
+        run: |
+          ci=upstream/.github/workflows/ci.yml
+          python_version=$(sed -nE 's/^\s*python-version:\s*"?([0-9.]+)"?\s*$/\1/p' "$ci" | head -1)
+          packages=$(sed -nE 's/^\s*-?\s*run:\s*pip install (.+)$/\1/p' "$ci" | head -1)
+          if [ -z "$python_version" ] || [ -z "$packages" ]; then
+            echo "::error::Could not find python-version or the pip install line in $ci"
+            exit 1
+          fi
+          echo "Python $python_version, packages: $packages"
+          echo "python=$python_version" >> "$GITHUB_OUTPUT"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ steps.upstream.outputs.python }}
       - name: CWA's Metadata class and test stand-ins
         run: upstream/scripts/make_stub.sh /tmp/stub
-      - run: pip install requests lxml beautifulsoup4 python-dateutil html2text markdown2 flask-babel pycountry pytest
+      - name: Install upstream's packages
+        env:
+          PACKAGES: ${{ steps.upstream.outputs.packages }}
+        # $PACKAGES is a space-separated list, so it is left unquoted on purpose.
+        run: pip install $PACKAGES pytest
       - name: Live searches and index flags
         env:
           UPSTREAM_DIR: upstream
@@ -48,5 +66,18 @@ jobs:
             echo "No DISCORD_WEBHOOK secret; GitHub's failure email is the only alert."
             exit 0
           fi
-          payload=$(python -c 'import json, os; print(json.dumps({"content": "📚 CWA provider live check failed (Bokkilden/Forrigebok): " + os.environ["RUN_URL"]}))')
+          payload=$(python3 -c 'import json, os; print(json.dumps({"content": "📚 CWA provider live check failed (Bokkilden/Forrigebok): " + os.environ["RUN_URL"]}))')
           curl -fsS -H "Content-Type: application/json" -d "$payload" "$DISCORD_WEBHOOK"
+
+  # Keeps main a plain copy of upstream. The pushes also count as activity, so GitHub does not
+  # switch off this schedule after 60 quiet days while upstream is active.
+  sync-main:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward main to upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh api -X POST "repos/$REPO/merge-upstream" -f branch=main
