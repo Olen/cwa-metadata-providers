@@ -29,7 +29,15 @@ jobs:
         env:
           UPSTREAM_DIR: upstream
           FORRIGEBOK_CONTACT_EMAIL: ${{ secrets.FORRIGEBOK_CONTACT_EMAIL }}
-        run: PYTHONPATH=/tmp/stub python -m pytest -v live/
+          RETRY_DELAY: 1800
+        run: |
+          if PYTHONPATH=/tmp/stub python -m pytest -v live/; then
+            exit 0
+          fi
+          # Only alert if the failed tests fail again later, not for a short outage.
+          echo "::warning::Live check failed; running the failed tests again in $RETRY_DELAY seconds."
+          sleep "$RETRY_DELAY"
+          PYTHONPATH=/tmp/stub python -m pytest -v --last-failed live/
       - name: Discord alert
         if: failure()
         env:
